@@ -52,10 +52,13 @@ The uninstall step unloads the plugin and removes it from hyprpm. It leaves
 `~/.config/hypr/titles.lua` and the `require("hypr.titles")` line in
 `hyprland.lua` in place; delete them yourself if you no longer want them.
 
-hyprpm also needs `cmake`, `cpio` and `pkgconf` to build the Hyprland
-headers; the install step offers to install whichever are missing with pacman.
+It needs `hyprpm` (its own package since hyprland 0.56.2-4) and the tools hyprpm
+builds the Hyprland headers with, `cmake`, `cpio` and `pkgconf`; the install
+step offers to install whichever are missing with pacman.
 
 ### With hyprpm
+
+Install it first if `hyprpm` is missing: `sudo pacman -S hyprpm`.
 
 ```sh
 hyprpm update                  # builds headers for the running Hyprland, once

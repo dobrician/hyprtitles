@@ -43,14 +43,15 @@ ask_once() {
   omarchy-launch-floating-terminal-with-presentation "bash '$SELF' $1"
 }
 
-# hyprpm builds the Hyprland headers with these; base-devel, git and jq come with Omarchy
+# hyprpm itself (its own package since hyprland 0.56.2-4) and what it builds the
+# Hyprland headers with; base-devel, git and jq come with Omarchy
 build_tools() {
   local missing=() tool
-  for tool in cmake cpio pkgconf; do
+  for tool in hyprpm cmake cpio pkgconf; do
     command -v "$tool" >/dev/null || missing+=("$tool")
   done
   ((${#missing[@]})) || return 0
-  echo "hyprpm needs ${missing[*]} to build the Hyprland headers."
+  echo "hyprtitles needs ${missing[*]} to build the plugin."
   sudo pacman -S --needed "${missing[@]}" || fail "could not install ${missing[*]}"
 }
 
