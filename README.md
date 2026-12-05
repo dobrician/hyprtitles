@@ -17,8 +17,10 @@ More in [`assets/screenshots`](assets/screenshots), one per Omarchy theme
 (tokyo-night, catppuccin, gruvbox, rose-pine, kanagawa, osaka-jade), and all of
 them side by side in [`assets/overview.jpg`](assets/overview.jpg).
 
-Built for Hyprland 0.56 with the Lua config (Omarchy). The rendering is adapted
-from [hyprbars](https://github.com/hyprwm/hyprland-plugins/tree/main/hyprbars).
+Version 0.3.0 targets Hyprland 0.57.2 with the Lua config (Omarchy). For Hyprland
+0.56, use the [0.2.2 source](https://github.com/dobrician/hyprtitles/tree/ef9d75c7b73010b84ce7fee5c33ea47ece9eec8e).
+
+The rendering is adapted from [hyprbars](https://github.com/hyprwm/hyprland-plugins/tree/main/hyprbars).
 
 ## Install
 

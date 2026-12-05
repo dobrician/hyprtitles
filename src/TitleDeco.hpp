@@ -3,6 +3,7 @@
 #define WLR_USE_UNSTABLE
 
 #include <hyprland/src/render/decorations/IHyprWindowDecoration.hpp>
+#include <hyprland/src/render/decorations/AnimatedDecorationGradient.hpp>
 #include <hyprland/src/render/Texture.hpp>
 #include <hyprland/src/helpers/Color.hpp>
 
@@ -55,7 +56,7 @@ class CTitleDeco : public IHyprWindowDecoration {
 
     virtual SDecorationPositioningInfo getPositioningInfo();
     virtual void                       onPositioningReply(const SDecorationPositioningReply& reply);
-    virtual void                       draw(PHLMONITOR, float const& a);
+    virtual void                       draw(Render::CRenderContext& ctx, PHLMONITOR, const float& a, const Render::SWindowRenderPresentation& presentation) override;
     virtual eDecorationType            getDecorationType();
     virtual void                       updateWindow(PHLWINDOW);
     virtual void                       damageEntire();
@@ -71,10 +72,15 @@ class CTitleDeco : public IHyprWindowDecoration {
 
     bool                               m_labelDirty = true;
     WP<CTitleDeco>                     m_self;
+    void                               initializeAnimations() override;
+    void                               updateState() override;
+    void                               onWindowMap() override;
+    void                               onWindowFocus() override;
 
   private:
     PHLWINDOWREF         m_window;
 
+    CAnimatedDecorationGradient m_borderGradient, m_shadowGradient;
     SLabel               m_label;
     bool                 m_noTitleRule = false;
 
@@ -108,13 +114,14 @@ class CTitleDeco : public IHyprWindowDecoration {
     CHyprColor textColor(PHLWINDOW w);
     int        maxTextWidth(PHLWINDOW w);
     void       ensureTexture(PHLWINDOW w, float scale);
-    CBox       pillBoxGlobal(PHLWINDOW w);
+    CBox       pillBoxGlobal(PHLWINDOW w, const Render::SWindowRenderPresentation& presentation);
     bool       wantsInside(PHLWINDOW w);
-    void       renderTab(const CBox& body, const SPlacement& place, const CHyprColor& color, int r, float a);
+    void       renderTab(Render::CRenderContext& ctx, const CBox& body, const SPlacement& place, const CHyprColor& color, int r, float a);
     double     overhang();
 
-    void       renderPass(PHLMONITOR, float const& a);
-    void       renderGlow(PHLWINDOW w, PHLMONITOR pMonitor, const CBox& pillBox, int round, float a);
+    void       renderPass(Render::CRenderContext& ctx, PHLMONITOR, const float& a, const Render::SWindowRenderPresentation& presentation);
+    void       renderGlow(Render::CRenderContext& ctx, PHLWINDOW w, PHLMONITOR pMonitor, const CBox& pillBox, int round, float a,
+                          const Render::SWindowRenderPresentation& presentation);
 
     friend class CTitlePassElement;
 };

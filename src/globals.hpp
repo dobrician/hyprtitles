@@ -1,6 +1,7 @@
 #pragma once
 
 #include <hyprland/src/plugins/PluginAPI.hpp>
+#include <hyprland/src/config/lua/LuaRef.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/config/values/types/BoolValue.hpp>
 #include <hyprland/src/config/values/types/IntValue.hpp>
@@ -11,8 +12,6 @@
 #include <string>
 #include <vector>
 
-struct lua_State;
-
 inline HANDLE PHANDLE = nullptr;
 
 class CTitleDeco;
@@ -21,13 +20,7 @@ struct SGlobalState {
     std::vector<WP<CTitleDeco>> decos;
     uint32_t                    noTitleRuleIdx = 0;
 
-    // registry ref of the hl.plugin.hyprtitles.label() callback. Valid only for the
-    // lua state it was created in; dropped on every config reload, because Hyprland
-    // recreates the lua state and the config registers the callback again.
-    struct {
-        int        ref = -2; // LUA_NOREF
-        lua_State* L   = nullptr;
-    } label;
+    Config::Lua::CLuaRef label;
 
     // last callback error shown, so a broken callback doesn't spam notifications
     std::string lastLuaError;

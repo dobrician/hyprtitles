@@ -2,10 +2,13 @@
 
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/config/ConfigValue.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
-#include <hyprland/src/desktop/Workspace.hpp>
+#include <hyprland/src/desktop/view/Group.hpp>
+#include <hyprland/src/desktop/view/window/WindowGroupMembership.hpp>
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+#include <hyprland/src/render/WindowRenderPresentation.hpp>
 #include <hyprland/src/desktop/rule/windowRule/WindowRule.hpp>
 #include <hyprland/src/helpers/MiscFunctions.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
@@ -26,7 +29,8 @@ static CHyprColor configColor(Config::INTEGER color) {
 }
 
 static CHyprColor lerpColor(const CHyprColor& from, const CHyprColor& to, float t) {
-    return CHyprColor{from.r + (to.r - from.r) * t, from.g + (to.g - from.g) * t, from.b + (to.b - from.b) * t, from.a + (to.a - from.a) * t};
+    return CHyprColor{static_cast<float>(std::lerp(from.r, to.r, t)), static_cast<float>(std::lerp(from.g, to.g, t)),
+                     static_cast<float>(std::lerp(from.b, to.b, t)), static_cast<float>(std::lerp(from.a, to.a, t))};
 }
 
 static CHyprColor firstColor(const Config::CGradientValueData& grad) {
@@ -76,12 +80,70 @@ double glowReach() {
 }
 
 CTitleDeco::CTitleDeco(PHLWINDOW pWindow) : IHyprWindowDecoration(pWindow), m_window(pWindow) {
-    m_label.text = pWindow->m_title;
+    m_label.text = pWindow->metadata().title();
 }
 
 CTitleDeco::~CTitleDeco() {
     if (g_pGlobalState)
         std::erase(g_pGlobalState->decos, m_self);
+}
+
+void CTitleDeco::initializeAnimations() {
+    m_borderGradient.initializeAnimations(m_window.lock(), self(), "border", "borderangle");
+    m_shadowGradient.initializeAnimations(m_window.lock(), self(), "fadeShadow", "shadowangle");
+}
+
+void CTitleDeco::updateState() {
+    const auto WINDOW = m_window.lock();
+    if (!WINDOW)
+        return;
+
+    static const CConfigValue<Config::IComplexConfigValue> ACTIVE_BORDER("general:col.active_border");
+    static const CConfigValue<Config::IComplexConfigValue> INACTIVE_BORDER("general:col.inactive_border");
+    static const CConfigValue<Config::IComplexConfigValue> ACTIVE_NO_GROUP("general:col.nogroup_border_active");
+    static const CConfigValue<Config::IComplexConfigValue> INACTIVE_NO_GROUP("general:col.nogroup_border");
+    static const CConfigValue<Config::IComplexConfigValue> ACTIVE_GROUP("group:col.border_active");
+    static const CConfigValue<Config::IComplexConfigValue> INACTIVE_GROUP("group:col.border_inactive");
+    static const CConfigValue<Config::IComplexConfigValue> ACTIVE_LOCKED_GROUP("group:col.border_locked_active");
+    static const CConfigValue<Config::IComplexConfigValue> INACTIVE_LOCKED_GROUP("group:col.border_locked_inactive");
+    static const CConfigValue<Config::IComplexConfigValue> ACTIVE_SHADOW("decoration:shadow:color");
+    static const CConfigValue<Config::IComplexConfigValue> INACTIVE_SHADOW("decoration:shadow:color_inactive");
+
+    const bool ACTIVE = isActive(WINDOW);
+    const auto& GROUP = WINDOW->grouping().group();
+    const auto* border = ACTIVE ? &ACTIVE_BORDER : &INACTIVE_BORDER;
+    if (GROUP) {
+        const bool LOCKED = GROUP->locked() || Desktop::windowState()->groupsLocked();
+        if (LOCKED)
+            border = ACTIVE ? &ACTIVE_LOCKED_GROUP : &INACTIVE_LOCKED_GROUP;
+        else
+            border = ACTIVE ? &ACTIVE_GROUP : &INACTIVE_GROUP;
+    } else if (WINDOW->grouping().rules() & Desktop::View::GROUP_DENY) {
+        border = ACTIVE ? &ACTIVE_NO_GROUP : &INACTIVE_NO_GROUP;
+    }
+
+    const auto& DEFAULT_BORDER = *static_cast<const Config::CGradientValueData*>(border->ptr());
+    const auto& BORDER_RULE = ACTIVE ? WINDOW->m_ruleApplicator->activeBorderColor() : WINDOW->m_ruleApplicator->inactiveBorderColor();
+    m_borderGradient.setTarget(BORDER_RULE.valueOr(DEFAULT_BORDER));
+
+    const auto TRAITS = WINDOW->backend().traits();
+    if (TRAITS.overrideRedirect || TRAITS.suggestsNoBorder) {
+        m_shadowGradient.setTarget(Config::CGradientValueData{CHyprColor{0.F, 0.F, 0.F, 0.F}}, false);
+        return;
+    }
+
+    const auto& SHADOW = !ACTIVE && INACTIVE_SHADOW.setByUser() ? INACTIVE_SHADOW : ACTIVE_SHADOW;
+    m_shadowGradient.setTarget(*static_cast<const Config::CGradientValueData*>(SHADOW.ptr()));
+}
+
+void CTitleDeco::onWindowMap() {
+    m_borderGradient.onWindowMap();
+    m_shadowGradient.onWindowMap();
+}
+
+void CTitleDeco::onWindowFocus() {
+    m_borderGradient.onWindowFocus();
+    m_shadowGradient.onWindowFocus();
 }
 
 SPlacement placement() {
@@ -202,7 +264,7 @@ void CTitleDeco::damageEntire() {
         return;
 
     // the tab's inverted corners reach out by at most half its thickness on each side
-    const auto BOX = pillBoxGlobal(PWINDOW);
+    const auto BOX = pillBoxGlobal(PWINDOW, PWINDOW->presentation().renderPresentation());
     if (BOX.w > 0 && BOX.h > 0)
         g_pHyprRenderer->damageBox(BOX.copy().expand(2 + std::max(m_inside ? std::min(BOX.w, BOX.h) / 2.0 : 0.0, glowReach())));
 }
@@ -253,7 +315,7 @@ bool CTitleDeco::shouldShow(PHLWINDOW w) {
     if (!g_pGlobalState->config.enabled->value() || m_noTitleRule || m_label.hidden || m_label.text.empty())
         return false;
 
-    if (!w->m_ruleApplicator->decorate().valueOrDefault() || w->m_X11DoesntWantBorders)
+    if (!w->m_ruleApplicator->decorate().valueOrDefault() || w->backend().traits().suggestsNoBorder)
         return false;
 
     if (!g_pGlobalState->config.showFullscreen->value() && Fullscreen::controller()->getFullscreenModes(w).internal == Fullscreen::FSMODE_FULLSCREEN)
@@ -276,9 +338,10 @@ CHyprColor CTitleDeco::backgroundColor(PHLWINDOW w) {
     // follow the border, including its active <-> inactive fade, but opaque: themes often
     // give the inactive border some transparency, which on a pill leaves the text floating
     // over whatever is behind it
-    const auto CURRENT = opaque(firstColor(w->m_realBorderColor));
-    if (w->m_borderFadeAnimationProgress && w->m_borderFadeAnimationProgress->isBeingAnimated())
-        return lerpColor(opaque(firstColor(w->m_realBorderColorPrevious)), CURRENT, w->m_borderFadeAnimationProgress->value());
+    const auto GRADIENT = m_borderGradient.renderState();
+    const auto CURRENT  = opaque(firstColor(GRADIENT.current));
+    if (GRADIENT.transitioning)
+        return lerpColor(opaque(firstColor(GRADIENT.previous)), CURRENT, GRADIENT.progress);
 
     return CURRENT;
 }
@@ -298,7 +361,7 @@ CHyprColor CTitleDeco::textColor(PHLWINDOW w) {
         bg = *m_label.bg;
     else {
         const auto BGCONF = isActive(w) ? g_pGlobalState->config.activeBg->value() : g_pGlobalState->config.inactiveBg->value();
-        bg                = BGCONF != 0 ? configColor(BGCONF) : firstColor(w->m_realBorderColor);
+        bg                = BGCONF != 0 ? configColor(BGCONF) : firstColor(m_borderGradient.renderState().current);
     }
 
     const double LUMA = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
@@ -309,7 +372,7 @@ int CTitleDeco::maxTextWidth(PHLWINDOW w) {
     // logical px available for the text: the window's edge minus the rounded corners,
     // the offset from the corner and the pill padding, capped by max_width
     const auto   WINBOX   = w->getWindowMainSurfaceBox();
-    const double ROUNDING = w->rounding();
+    const double ROUNDING = w->presentation().rounding();
     const double OFFSET   = std::max<Config::INTEGER>(0, g_pGlobalState->config.offsetX->value());
     const double PADDING  = std::max<Config::INTEGER>(0, g_pGlobalState->config.paddingX->value());
     const double SPAN     = placement().vertical() ? WINBOX.h : WINBOX.w;
@@ -367,12 +430,12 @@ double CTitleDeco::overhang() {
 
     const double TEXTH  = m_textTex && m_texKey.scale > 0 ? m_textTex->m_size.y / m_texKey.scale : g_pGlobalState->config.textSize->value() * 1.4;
     const double PILLH  = TEXTH + 2 * std::max<Config::INTEGER>(0, g_pGlobalState->config.paddingY->value());
-    const double BORDER = PWINDOW->getRealBorderSize();
+    const double BORDER = PWINDOW->presentation().borderSize();
 
     return std::max(0.0, BORDER / 2.0 + PILLH / 2.0 - g_pGlobalState->config.offsetY->value()) + 2 + glowReach();
 }
 
-CBox CTitleDeco::pillBoxGlobal(PHLWINDOW w) {
+CBox CTitleDeco::pillBoxGlobal(PHLWINDOW w, const Render::SWindowRenderPresentation& presentation) {
     if (!m_textTex || m_texKey.scale <= 0)
         return {};
 
@@ -382,25 +445,21 @@ CBox CTitleDeco::pillBoxGlobal(PHLWINDOW w) {
     const double LEN   = m_textTex->m_size.x / SCALE + 2 * PADX;
     const double THICK = m_textTex->m_size.y / SCALE + 2 * PADY;
 
-    CBox         box = placeBox(w->getWindowMainSurfaceBox(), w->getRealBorderSize(), w->rounding(), LEN, THICK, placement(), m_inside);
+    CBox         box = placeBox(w->getWindowMainSurfaceBox(), w->presentation().borderSize(), w->presentation().rounding(), LEN, THICK, placement(), m_inside);
 
-    const auto PWORKSPACE = w->m_workspace;
-    if (PWORKSPACE && !w->m_pinned)
-        box.translate(PWORKSPACE->m_renderOffset->value());
-
-    return box;
+    return box.translate(presentation.workspaceOffset + presentation.floatingOffset);
 }
 
-void CTitleDeco::draw(PHLMONITOR pMonitor, const float& a) {
+void CTitleDeco::draw(Render::CRenderContext& ctx, PHLMONITOR, const float& a, const Render::SWindowRenderPresentation& presentation) {
     const auto PWINDOW = m_window.lock();
     if (!PWINDOW || !validMapped(PWINDOW) || !shouldShow(PWINDOW))
         return;
 
-    auto data = CTitlePassElement::STitleData{this, a};
-    g_pHyprRenderer->m_renderPass.add(makeUnique<CTitlePassElement>(data));
+    auto data = CTitlePassElement::STitleData{m_self, a, presentation};
+    g_pHyprRenderer->addPassElement(ctx, makeUnique<CTitlePassElement>(data));
 }
 
-void CTitleDeco::renderPass(PHLMONITOR pMonitor, const float& a) {
+void CTitleDeco::renderPass(Render::CRenderContext& ctx, PHLMONITOR pMonitor, const float& a, const Render::SWindowRenderPresentation& presentation) {
     const auto PWINDOW = m_window.lock();
     if (!PWINDOW || !pMonitor || !validMapped(PWINDOW) || !shouldShow(PWINDOW))
         return;
@@ -417,8 +476,8 @@ void CTitleDeco::renderPass(PHLMONITOR pMonitor, const float& a) {
         damageEntire();
     }
 
-    CBox box = pillBoxGlobal(PWINDOW);
-    box.translate(PWINDOW->m_floatingOffset - pMonitor->m_position).scale(SCALE).round();
+    CBox box = pillBoxGlobal(PWINDOW, presentation);
+    box.translate(-pMonitor->m_position).scale(SCALE).round();
 
     if (box.w < 1 || box.h < 1)
         return;
@@ -428,16 +487,16 @@ void CTitleDeco::renderPass(PHLMONITOR pMonitor, const float& a) {
 
     if (m_inside) {
         // free corners like the window's, capped so short tabs stay tabs
-        const int R = std::round(std::min(std::max<double>(PWINDOW->rounding(), 3.0), THICK / 2.0 / SCALE) * SCALE);
-        renderGlow(PWINDOW, pMonitor, box, R, a);
-        renderTab(box, PLACE, backgroundColor(PWINDOW), R, a);
+        const int R = std::round(std::min(std::max<double>(PWINDOW->presentation().rounding(), 3.0), THICK / 2.0 / SCALE) * SCALE);
+        renderGlow(ctx, PWINDOW, pMonitor, box, R, a, presentation);
+        renderTab(ctx, box, PLACE, backgroundColor(PWINDOW), R, a);
     } else {
-        renderGlow(PWINDOW, pMonitor, box, std::floor(THICK / 2.0), a);
+        renderGlow(ctx, PWINDOW, pMonitor, box, std::floor(THICK / 2.0), a, presentation);
 
         CHyprColor bg = backgroundColor(PWINDOW);
         bg.a *= a;
 
-        g_pHyprOpenGL->renderRect(box, bg, {.round = static_cast<int>(std::floor(THICK / 2.0)), .roundingPower = 2.F});
+        g_pHyprOpenGL->renderRect(ctx, box, bg, {.round = static_cast<int>(std::floor(THICK / 2.0)), .roundingPower = 2.F});
     }
 
     // on the side edges the text runs along the edge, read from the outside of the
@@ -449,18 +508,19 @@ void CTitleDeco::renderPass(PHLMONITOR pMonitor, const float& a) {
     CBox textBox = {box.x + (box.w - TEXTDIM.x) / 2.0, box.y + (box.h - TEXTDIM.y) / 2.0, TEXTDIM.x, TEXTDIM.y};
     textBox.round(); // whole pixels, otherwise the text is sampled at a half-pixel offset and blurs
 
-    g_pHyprOpenGL->renderTexture(m_textTex, textBox, {.a = a});
+    g_pHyprOpenGL->renderTexture(ctx, m_textTex, textBox, {.a = a});
 }
 
-void CTitleDeco::renderGlow(PHLWINDOW w, PHLMONITOR pMonitor, const CBox& pillBox, int round, float a) {
+void CTitleDeco::renderGlow(Render::CRenderContext& ctx, PHLWINDOW w, PHLMONITOR pMonitor, const CBox& pillBox, int round, float a,
+                           const Render::SWindowRenderPresentation& presentation) {
     // the same checks the window's own shadow makes, so the pill glows exactly when the
     // window does: inactive windows with a transparent shadow color get none
     const auto GLOW = glowConfig();
     if (GLOW.range <= 0 || w->m_ruleApplicator->noShadow().valueOrDefault())
         return;
 
-    const bool FADING = w->m_shadowFadeAnimationProgress && w->m_shadowFadeAnimationProgress->isBeingAnimated();
-    if (!hasAlpha(w->m_realShadowColor) && !(FADING && hasAlpha(w->m_realShadowColorPrevious)))
+    const auto GRADIENT = m_shadowGradient.renderState();
+    if (!hasAlpha(GRADIENT.current) && !(GRADIENT.transitioning && hasAlpha(GRADIENT.previous)))
         return;
 
     const float SCALE = pMonitor->m_scale;
@@ -476,40 +536,27 @@ void CTitleDeco::renderGlow(PHLWINDOW w, PHLMONITOR pMonitor, const CBox& pillBo
     if (box.w < 1 || box.h < 1)
         return;
 
-    auto grad = w->m_realShadowColor;
-    if (w->m_shadowAngleAnimationProgress && w->m_shadowAngleAnimationProgress->enabled()) {
-        grad.m_angle = normalizeAngleRad(grad.m_angle + w->m_shadowAngleAnimationProgress->value() * M_PI * 2);
-        if (FADING)
-            w->m_realShadowColorPrevious.m_angle = grad.m_angle;
-    }
-
-    // Outside, currentWindow makes the shadow shader cut the window out, so the glow stays
-    // outside like the window's own does. Inside it is the reverse: clipped to the window.
-    auto&      renderData = g_pHyprRenderer->m_renderData;
-    const auto PREVWINDOW = renderData.currentWindow;
-    const auto PREVCLIP   = renderData.clipBox;
+    // Outside, the shadow shader cuts the window out. Inside, clip the glow to the tab's window.
+    const auto savedState = ctx.saveDrawState();
+    auto&      renderData = ctx.m_data;
 
     if (m_inside) {
-        CBox       clip       = w->getWindowMainSurfaceBox();
-        const auto PWORKSPACE = w->m_workspace;
-        if (PWORKSPACE && !w->m_pinned)
-            clip.translate(PWORKSPACE->m_renderOffset->value());
-        clip.translate(w->m_floatingOffset - pMonitor->m_position).scale(SCALE).round();
-        if (PREVCLIP.width != 0 && PREVCLIP.height != 0)
-            clip = clip.intersection(PREVCLIP);
+        CBox clip = w->getWindowMainSurfaceBox();
+        clip.translate(presentation.workspaceOffset + presentation.floatingOffset - pMonitor->m_position).scale(SCALE).round();
+        if (renderData.clipBox.width != 0 && renderData.clipBox.height != 0)
+            clip = clip.intersection(renderData.clipBox);
         if (clip.w < 1 || clip.h < 1)
             return;
         renderData.clipBox = clip;
-    } else
+        renderData.currentWindow.reset();
+    } else {
         renderData.currentWindow = m_window;
+    }
 
-    if (FADING)
-        g_pHyprRenderer->drawShadow(box, round, 2.F, RANGE, w->m_realShadowColorPrevious, grad, w->m_shadowFadeAnimationProgress->value(), a);
+    if (GRADIENT.transitioning)
+        g_pHyprRenderer->drawShadow(ctx, box, round, 2.F, RANGE, GRADIENT.previous, GRADIENT.current, GRADIENT.progress, a, presentation);
     else
-        g_pHyprRenderer->drawShadow(box, round, 2.F, RANGE, grad, a);
-
-    renderData.currentWindow = PREVWINDOW;
-    renderData.clipBox       = PREVCLIP;
+        g_pHyprRenderer->drawShadow(ctx, box, round, 2.F, RANGE, GRADIENT.current, a, presentation);
 }
 
 bool CTitleDeco::wantsInside(PHLWINDOW w) {
@@ -531,7 +578,7 @@ bool CTitleDeco::wantsInside(PHLWINDOW w) {
     const double PADY  = std::max<Config::INTEGER>(0, g_pGlobalState->config.paddingY->value());
     const double LEN   = m_textTex->m_size.x / m_texKey.scale + 2 * PADX;
     const double THICK = m_textTex->m_size.y / m_texKey.scale + 2 * PADY;
-    const auto   OUT   = placeBox(GOAL, w->getRealBorderSize(), w->rounding(), LEN, THICK, PLACE, false);
+    const auto   OUT   = placeBox(GOAL, w->presentation().borderSize(), w->presentation().rounding(), LEN, THICK, PLACE, false);
 
     // past the usable area on that side: off screen, or over a bar
     const auto WORK = PMONITOR->logicalBoxMinusReserved();
@@ -554,16 +601,16 @@ bool CTitleDeco::wantsInside(PHLWINDOW w) {
             break;
     }
 
-    if (w->m_isFloating)
+    if (w->isFloating())
         return false;
 
     // over a tiled neighbour on that side (gaps smaller than half the pill); tiled
     // windows don't overlap, so whatever the label would cover is on its side
     for (const auto& other : Desktop::windowState()->windows()) {
-        if (other == w || !other->m_isMapped || other->isHidden() || other->m_isFloating || other->m_workspace != w->m_workspace)
+        if (other == w || !other->mapped() || other->isHidden() || other->isFloating() || other->m_workspace != w->m_workspace)
             continue;
 
-        const auto OB = other->geometricBox(Desktop::View::IGeometric::GEOMETRIC_GOAL).expand(other->getRealBorderSize());
+        const auto OB = other->geometricBox(Desktop::View::IGeometric::GEOMETRIC_GOAL).expand(other->presentation().borderSize());
         if (const auto HIT = OB.intersection(OUT); HIT.w > 0 && HIT.h > 0)
             return true;
     }
@@ -571,7 +618,7 @@ bool CTitleDeco::wantsInside(PHLWINDOW w) {
     return false;
 }
 
-void CTitleDeco::renderTab(const CBox& body, const SPlacement& place, const CHyprColor& color, int r, float a) {
+void CTitleDeco::renderTab(Render::CRenderContext& ctx, const CBox& body, const SPlacement& place, const CHyprColor& color, int r, float a) {
     // The tab hangs from the border: flat where it meets it, rounded at the free end, and
     // joined to the border by inverted corners of the same radius on either side. Drawn
     // with cairo hanging from a top border, once per size and color (only a border color
@@ -623,5 +670,5 @@ void CTitleDeco::renderTab(const CBox& body, const SPlacement& place, const CHyp
     }
 
     const CBox DEST = VERT ? CBox{body.x, body.y - r, (double)H, (double)W} : CBox{body.x - r, body.y, (double)W, (double)H};
-    g_pHyprOpenGL->renderTexture(m_tabTex, DEST, {.a = a});
+    g_pHyprOpenGL->renderTexture(ctx, m_tabTex, DEST, {.a = a});
 }

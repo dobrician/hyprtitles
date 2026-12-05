@@ -1,11 +1,13 @@
 #define WLR_USE_UNSTABLE
 
 #include <hyprland/src/Compositor.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
+#include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/rule/windowRule/WindowRuleEffectContainer.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/config/lua/ConfigManager.hpp>
+#include <hyprland/src/config/lua/LuaCaller.hpp>
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprland/src/config/lua/bindings/LuaBindingsInternal.hpp>
 #include <hyprland/src/config/lua/objects/LuaWindow.hpp>
 #include <hyprland/src/config/lua/types/LuaConfigColor.hpp>
@@ -39,7 +41,7 @@ static CTitleDeco* decoFor(PHLWINDOW window) {
 }
 
 static bool hasLabelCallback() {
-    return g_pGlobalState->label.ref != LUA_NOREF && g_pGlobalState->label.L;
+    return g_pGlobalState->label.state() != nullptr;
 }
 
 static void markDirty(PHLWINDOW window) {
@@ -85,21 +87,20 @@ static std::optional<CHyprColor> tableColor(lua_State* L, int tableIdx, const ch
 // Runs the user's label callback for one window. Returns nullopt on any failure, so the
 // caller falls back to the plain title.
 static std::optional<SLabel> callLabelCallback(PHLWINDOW window) {
-    lua_State* L   = g_pGlobalState->label.L;
-    auto*      mgr = Config::Lua::CConfigManager::fromLuaState(L);
-    if (!mgr)
+    lua_State* L   = g_pGlobalState->label.state();
+    auto*      caller = L ? Config::Lua::CLuaCaller::fromLuaState(L) : nullptr;
+    if (!caller)
         return std::nullopt;
 
     const int TOP = lua_gettop(L);
     Hyprutils::Utils::CScopeGuard restore([L, TOP] { lua_settop(L, TOP); });
 
-    lua_rawgeti(L, LUA_REGISTRYINDEX, g_pGlobalState->label.ref);
-    if (!lua_isfunction(L, -1))
+    if (!g_pGlobalState->label.push())
         return std::nullopt;
 
     Config::Lua::Objects::CLuaWindow::push(L, PHLWINDOWREF{window});
 
-    if (mgr->guardedPCall(1, 1, 0, Config::Lua::CConfigManager::LUA_TIMEOUT_EVENT_CALLBACK_MS, "hyprtitles label") != LUA_OK) {
+    if (caller->guardedPCall(L, 1, 1, 0, Config::Lua::CLuaCaller::LUA_TIMEOUT_EVENT_CALLBACK_MS, "hyprtitles label") != LUA_OK) {
         notifyLuaError(lua_isstring(L, -1) ? lua_tostring(L, -1) : "unknown error");
         return std::nullopt;
     }
@@ -124,7 +125,7 @@ static std::optional<SLabel> callLabelCallback(PHLWINDOW window) {
         if (lua_type(L, -1) == LUA_TSTRING || lua_type(L, -1) == LUA_TNUMBER)
             label.text = lua_tostring(L, -1);
         else if (lua_isnil(L, -1))
-            label.text = window->m_title;
+            label.text = window->metadata().title();
         else
             err = "field 'text' must be a string";
         lua_pop(L, 1);
@@ -150,7 +151,7 @@ static SLabel resolveLabel(PHLWINDOW window) {
             return *label;
     }
 
-    return SLabel{.text = window->m_title};
+    return SLabel{.text = window->metadata().title()};
 }
 
 static void refreshLabels() {
@@ -186,10 +187,10 @@ void scheduleLabelRefresh() {
 }
 
 static void onNewWindow(PHLWINDOW window) {
-    if (std::ranges::any_of(window->m_windowDecorations, [](const auto& d) { return d->getDisplayName() == "Hyprtitles"; }))
+    if (std::ranges::any_of(window->presentation().decorations(), [](const auto& d) { return d->getDisplayName() == "Hyprtitles"; }))
         return;
 
-    auto deco = makeUnique<CTitleDeco>(window);
+    auto deco = makeShared<CTitleDeco>(window);
     g_pGlobalState->decos.emplace_back(deco);
     deco->m_self = deco;
     HyprlandAPI::addWindowDecoration(PHANDLE, window, std::move(deco));
@@ -208,8 +209,6 @@ static void onUpdateWindowRules(PHLWINDOW window) {
 }
 
 static void onPreConfigReload() {
-    // Hyprland destroys the lua state on reload, which also unrefs the callback
-    // (we handed the ref to registerLuaRef). The new config registers it again.
     g_pGlobalState->label        = {};
     g_pGlobalState->lastLuaError = "";
 }
@@ -231,22 +230,11 @@ static int luaLabel(lua_State* L) {
     if (!lua_isnoneornil(L, 1) && !lua_isfunction(L, 1))
         return Config::Lua::Bindings::Internal::configError(L, "hyprtitles.label: expected a function or nil");
 
-    // A ref from an earlier call stays registered with Hyprland, which unrefs it on the
-    // next reload; unref'ing it here too would free a registry slot twice.
     g_pGlobalState->label        = {};
     g_pGlobalState->lastLuaError = "";
 
-    if (lua_isfunction(L, 1)) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, LUA_RIDX_MAINTHREAD);
-        lua_State* mainL = lua_tothread(L, -1);
-        lua_pop(L, 1);
-
-        lua_pushvalue(L, 1);
-        const int REF = luaL_ref(L, LUA_REGISTRYINDEX);
-        mgr->registerLuaRef(REF);
-
-        g_pGlobalState->label = {.ref = REF, .L = mainL};
-    }
+    if (lua_isfunction(L, 1))
+        g_pGlobalState->label = Config::Lua::CLuaRef(mgr->luaStateLifetime(), L, 1);
 
     markAllDirty();
     return 0;
@@ -332,7 +320,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     // re-run the config so plugin:hyprtitles values and the label callback apply
     HyprlandAPI::reloadConfig();
 
-    return {"hyprtitles", "Window titles in a pill on the window border.", "Ciprian Dobrea", "0.2.2"};
+    return {"hyprtitles", "Window titles in a pill on the window border.", "Ciprian Dobrea", "0.3.0"};
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
@@ -341,7 +329,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_pGlobalState->refreshScheduled = false;
     g_pGlobalState->label            = {};
 
-    g_pHyprRenderer->m_renderPass.removeAllOfType("CTitlePassElement");
+    g_pHyprRenderer->context().m_pass.removeAllOfType("CTitlePassElement");
 
     Desktop::Rule::windowEffects()->unregisterEffect(g_pGlobalState->noTitleRuleIdx);
 
