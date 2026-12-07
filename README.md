@@ -66,13 +66,13 @@ Install it first if `hyprpm` is missing: `sudo pacman -S hyprpm`.
 hyprpm update                  # builds headers for the running Hyprland, once
 hyprpm add https://github.com/dobrician/hyprtitles   # or a local path to this repo
 hyprpm enable hyprtitles
-hyprpm reload -n
+hyprpm reload
 ```
 
 To load it at login, add to `~/.config/hypr/autostart.lua`:
 
 ```lua
-hl.exec_cmd("hyprpm reload -n")
+hl.exec_cmd("hyprpm reload")
 ```
 
 After a Hyprland update the plugin has to be rebuilt against the new version,

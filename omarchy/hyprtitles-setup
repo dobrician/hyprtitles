@@ -82,7 +82,7 @@ ensure)
   elif [[ $(cat "$STATE/built" 2>/dev/null) != "$(build_key)" ]]; then
     ask_once rebuild
   else
-    loaded || hyprpm reload -n >/dev/null 2>&1
+    loaded || hyprpm reload >/dev/null 2>&1
     loaded || ask_once rebuild
   fi
   ;;
